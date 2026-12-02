@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Mترجمه</string>
+    <string name="desc">ترجم أي نص ظاهر على الشاشة بضغطة واحدة.\nاضغط ابدأ، اختر مشاركة الشاشة كاملة، وبعدها استخدم الزر العائم فوق أي تطبيق.</string>
+    <string name="start">ابدأ</string>
+    <string name="stop">إيقاف</string>
+    <string name="notif_text">الزر العائم شغال</string>
+    <string name="working">جاري الترجمة…</string>
+    <string name="nothing">ما لقيت نص قابل للترجمة</string>
+    <string name="error">تعذّرت الترجمة. تأكد من الإنترنت أول مرة لتحميل اللغة.</string>
+</resources>
