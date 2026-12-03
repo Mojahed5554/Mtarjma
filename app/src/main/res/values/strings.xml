@@ -1,5 +1,7 @@
 <resources>
     <string name="app_name">Mترجمه</string>
-    <string name="a11y_desc">يترجم النص الظاهر على الشاشة ويعرضه مكان النص الأصلي. المعالجة كلها داخل الجهاز ولا يُرسل أي شيء.</string>
+    <string name="a11y_desc">يترجم النص الظاهر على الشاشة ويعرضه مكان النص الأصلي. المعالجة على الجهاز، وإذا فعّلت خيار الإنترنت يُرسل النص الظاهر إلى Google Translate.</string>
     <string name="err_shot">تعذّر التقاط الشاشة (كود %1$d)</string>
+    <string name="err_window">ما لقيت نافذة التطبيق لالتقاطها</string>
+    <string name="nothing">ما لقيت نصاً قابلاً للترجمة في الصفحة</string>
 </resources>

@@ -10,6 +10,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
@@ -30,10 +31,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.math.hypot
 
 /**
  * Why an accessibility service: its overlay window is trusted (touches pass through at full opacity, so you can
@@ -56,6 +60,7 @@ class TranslateService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        Engine.init(this)
         if (::patches.isInitialized) return
         wm = getSystemService(WindowManager::class.java)
         patches = PatchView(this)
@@ -79,6 +84,7 @@ class TranslateService : AccessibilityService() {
         val sw = resources.displayMetrics.widthPixels
         val left = -(size * 0.28f).toInt()
         val right = sw - (size * 0.72f).toInt()
+        val slop = ViewConfiguration.get(this).scaledTouchSlop * 2.5f   // a normal finger tap always counts as a tap
         dot = DotView(this)
         val lp = params(size, size, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE).apply { x = right; y = 500 }
         var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false
@@ -87,7 +93,7 @@ class TranslateService : AccessibilityService() {
                 MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; startX = lp.x; startY = lp.y; moved = false }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - downX; val dy = e.rawY - downY
-                    if (abs(dx) > 12 || abs(dy) > 12) moved = true
+                    if (hypot(dx, dy) > slop) moved = true
                     if (moved) { lp.x = startX + dx.toInt(); lp.y = startY + dy.toInt(); wm.updateViewLayout(v, lp) }
                 }
                 MotionEvent.ACTION_UP -> {
@@ -101,14 +107,17 @@ class TranslateService : AccessibilityService() {
 
     private fun toggle() {
         if (loop == null) {
-            dot.on = true
+            warned = false
+            dot.state = 1
             startLoop()
         } else {
             loop?.cancel(); loop = null
-            dot.on = false
+            dot.state = 0
             patches.clear(); visible = false; shown = null
         }
     }
+
+    private fun toast(id: Int) = Toast.makeText(this, id, Toast.LENGTH_SHORT).show()
 
     // Scrolling or switching apps: reveal the real page at once; the loop translates again when it settles.
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
@@ -132,7 +141,17 @@ class TranslateService : AccessibilityService() {
                             if (visible) { patches.clear(); visible = false }
                             val p = prev
                             // translate right away on the first tap, afterwards only once the page stopped moving
-                            if (force || (p != null && same(sig, p))) { render(shot); shown = sig; force = false }
+                            if (force || (p != null && same(sig, p))) {
+                                val first = force
+                                dot.state = 2
+                                try {
+                                    val n = render(shot)
+                                    shown = sig; force = false
+                                    if (first && n == 0) toast(R.string.nothing)
+                                } finally {
+                                    if (loop != null) dot.state = 1
+                                }
+                            }
                         }
                         prev = sig
                     } catch (e: CancellationException) {
@@ -151,7 +170,11 @@ class TranslateService : AccessibilityService() {
     private suspend fun shoot(): Shot? = suspendCancellableCoroutine { c ->
         val apps = windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
         val w = apps.firstOrNull { it.isActive } ?: apps.firstOrNull()
-        if (w == null) { c.resume(null); return@suspendCancellableCoroutine }
+        if (w == null) {
+            if (!warned) { warned = true; toast(R.string.err_window) }
+            c.resume(null)
+            return@suspendCancellableCoroutine
+        }
         val bounds = Rect().also { w.getBoundsInScreen(it) }
         takeScreenshotOfWindow(w.id, mainExecutor, object : TakeScreenshotCallback {
             override fun onSuccess(r: ScreenshotResult) {
@@ -172,23 +195,27 @@ class TranslateService : AccessibilityService() {
         })
     }
 
-    private suspend fun render(shot: Shot) {
+    private suspend fun render(shot: Shot): Int {
         val text = recognizer.process(InputImage.fromBitmap(shot.bmp, 0)).await()
+        val segs = Segments.of(text)
+        val hint = Engine.pageLang(segs.joinToString(" ") { it.text })
+        val gate = Semaphore(4)
         val results = coroutineScope {
-            text.textBlocks.map { b -> async { b to runCatching { Engine.translate(b.text) } } }.awaitAll()
+            segs.map { s -> async { s to runCatching { gate.withPermit { Engine.translate(s.text, hint) } } } }.awaitAll()
         }
         if (results.isNotEmpty() && results.all { it.second.isFailure }) error("translation unavailable")
         val sx = shot.bounds.width().toFloat() / shot.bmp.width
         val sy = shot.bounds.height().toFloat() / shot.bmp.height
         val list = withContext(Dispatchers.Default) {
-            results.mapNotNull { (b, r) ->
+            results.mapNotNull { (s, r) ->
                 r.getOrNull()?.let {
-                    Painter.build(shot.bmp, b, it, sx, sy, shot.bounds.left.toFloat(), shot.bounds.top.toFloat())
+                    Painter.build(shot.bmp, s, it, sx, sy, shot.bounds.left.toFloat(), shot.bounds.top.toFloat())
                 }
             }
         }
         patches.show(list)
         visible = true
+        return list.size
     }
 
     /** Tiny grayscale thumbnail used to tell whether the page changed. */

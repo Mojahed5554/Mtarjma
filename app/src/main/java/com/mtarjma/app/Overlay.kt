@@ -33,15 +33,71 @@ class PatchView(c: Context) : View(c) {
     }
 }
 
-/** The small, faint toggle dot that sits half-hidden on the screen edge. */
+/** The small, faint toggle dot on the screen edge. state: 0 off, 1 on, 2 working (white ring). */
 class DotView(c: Context) : View(c) {
-    var on = false
-        set(v) { field = v; alpha = if (v) 0.85f else 0.35f }
+    var state = 0
+        set(v) {
+            field = v
+            alpha = when (v) { 0 -> 0.35f; 1 -> 0.8f; else -> 1f }
+            invalidate()
+        }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF6C4DFF.toInt() }
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 3f * c.resources.displayMetrics.density
+    }
 
     init { alpha = 0.35f }
 
-    override fun onDraw(canvas: Canvas) { canvas.drawCircle(width / 2f, height / 2f, width * 0.25f, p) }
+    override fun onDraw(canvas: Canvas) {
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = width * 0.25f
+        canvas.drawCircle(cx, cy, r, p)
+        if (state == 2) canvas.drawCircle(cx, cy, r * 0.6f, ring)
+    }
+}
+
+/** A piece of text to translate: its words, the box around it and the original line boxes. */
+class Seg(val text: String, val box: Rect, val lines: List<Rect>)
+
+object Segments {
+    /**
+     * One segment per paragraph. A line that has a wide gap inside it (a sentence next to a formula, for example)
+     * is cut at the gap so each piece is translated, or left alone, on its own.
+     */
+    fun of(t: Text): List<Seg> {
+        val out = ArrayList<Seg>()
+        for (b in t.textBlocks) {
+            val lines = b.lines.filter { it.boundingBox != null }
+            val box = b.boundingBox
+            if (lines.isEmpty() || box == null) continue
+            if (lines.any { runs(it).size > 1 }) {
+                for (l in lines) for (r in runs(l)) {
+                    val u = Rect(r[0].boundingBox!!)
+                    r.forEach { u.union(it.boundingBox!!) }
+                    out.add(Seg(r.joinToString(" ") { it.text }, u, listOf(u)))
+                }
+            } else {
+                out.add(Seg(b.text, box, lines.map { it.boundingBox!! }))
+            }
+        }
+        return out
+    }
+
+    private fun runs(l: Text.Line): List<List<Text.Element>> {
+        val els = l.elements.filter { it.boundingBox != null }.sortedBy { it.boundingBox!!.left }
+        if (els.isEmpty()) return emptyList()
+        val gapMax = l.boundingBox!!.height() * 1.5f
+        val res = ArrayList<MutableList<Text.Element>>()
+        res.add(mutableListOf(els[0]))
+        for (i in 1 until els.size) {
+            val gap = els[i].boundingBox!!.left - els[i - 1].boundingBox!!.right
+            if (gap > gapMax) res.add(mutableListOf(els[i])) else res.last().add(els[i])
+        }
+        return res
+    }
 }
 
 object Painter {
@@ -88,12 +144,12 @@ object Painter {
     }
 
     /**
-     * Builds the patch for one text block. The font size starts at the original line height and only shrinks
+     * Builds the patch for one segment. The font size starts at the original line height and only shrinks
      * if the Arabic text would not fit in the original paragraph box, so it looks like the same document.
      */
-    fun build(bmp: Bitmap, blk: Text.TextBlock, text: String, sx: Float, sy: Float, ox: Float, oy: Float): Patch? {
-        val box = blk.boundingBox ?: return null
-        val lines = blk.lines.mapNotNull { it.boundingBox }
+    fun build(bmp: Bitmap, seg: Seg, text: String, sx: Float, sy: Float, ox: Float, oy: Float): Patch? {
+        val box = seg.box
+        val lines = seg.lines
         if (lines.isEmpty() || box.width() < 8) return null
 
         val erase = lines.map { r ->
@@ -103,7 +159,8 @@ object Painter {
         val lineH = lines.map { it.height() }.sorted()[lines.size / 2] * sy
         val pitch = if (lines.size > 1) (lines.last().top - lines.first().top).toFloat() / (lines.size - 1) * sy else lineH * 1.3f
         val width = (box.width() * sx).toInt()
-        val maxH = box.height() * sy * 1.04f
+        // original box height plus the leading under the last line, so the Arabic can keep the original size
+        val maxH = box.height() * sy + (pitch - lineH).coerceAtLeast(0f) + lineH * 0.05f
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = inkColor }
 
         fun make(s: Float): StaticLayout {

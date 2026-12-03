@@ -18,6 +18,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
@@ -36,6 +37,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Engine.init(this)
         Engine.prefetch()
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF6C4DFF))) { Home() }
@@ -56,6 +58,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Home() {
         val p by Engine.progress.collectAsState()
+        val online by Engine.online.collectAsState()
         val on by enabled
         val ready = p.first == p.second
         Column(
@@ -64,7 +67,7 @@ class MainActivity : ComponentActivity() {
         ) {
             Text("Mترجمه", fontSize = 38.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
             Text("ترجمة فورية لأي نص على الشاشة، تظهر مكان النص الأصلي بنفس الشكل والحجم.")
-            Step("١. ملفات اللغة", if (ready) "جاهزة ✓" else "جاري التنزيل ${p.first}/${p.second}") {
+            Step("١. ملفات اللغة", if (ready) "جاهزة ✓ (لا يُنزّل أي شيء آخر)" else "جاري التنزيل ${p.first}/${p.second}") {
                 LinearProgressIndicator(progress = { p.first / p.second.toFloat() }, modifier = Modifier.fillMaxWidth())
                 if (!ready) TextButton(onClick = { Engine.prefetch() }) { Text("إعادة المحاولة") }
             }
@@ -76,7 +79,11 @@ class MainActivity : ComponentActivity() {
                     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
                 }) { Text("الخيار رمادي؟ اسمح بالإعدادات المقيّدة") }
             }
-            Text("بعد التفعيل تظهر نقطة صغيرة على حافة الشاشة. اضغطها لتشغيل الترجمة وأعد الضغط لإيقافها. الترجمة تتبعك تلقائياً وأنت تقلّب الصفحات.")
+            Step("٣. الترجمة عبر الإنترنت", if (online) "شغّالة (أدق)" else "مطفأة (على الجهاز فقط)") {
+                Switch(checked = online, onCheckedChange = { Engine.setOnline(it) })
+                Text("تعتمد على Google Translate وترسل النص الظاهر إليه. لو أطفأتها أو ما في نت تشتغل الترجمة على الجهاز بجودة أقل.")
+            }
+            Text("بعد التفعيل تظهر نقطة صغيرة على حافة الشاشة. اضغطها لتشغيل الترجمة وأعد الضغط لإيقافها. حلقة بيضاء داخلها تعني أنها تترجم الآن.")
         }
     }
 
