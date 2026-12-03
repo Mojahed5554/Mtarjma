@@ -17,6 +17,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: Debug keystore (stable signature so updates install over the old version)
+        run: |
+          base64 -d app/debug.keystore.b64 > app/debug.keystore || true
+          keytool -list -keystore app/debug.keystore -storepass android > /dev/null 2>&1 || keytool -genkeypair -keystore app/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
       - run: gradle assembleDebug --no-daemon
       - run: cp app/build/outputs/apk/debug/app-debug.apk Mtarjma.apk
       - uses: actions/upload-artifact@v4

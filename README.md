@@ -1,12 +1,14 @@
 # Mترجمه (Mtarjma)
 
-Android app that translates any text on the screen: floating button, screen capture, OCR (ML Kit), then on-device translation to Arabic.
+Translates any text on the screen **in place**: the Arabic text replaces the original with the same size, colour and background, so the page looks as if it was written in Arabic.
+
+## How it works
+- Accessibility service: its overlay is a trusted window, so touches pass through and you can scroll normally.
+- `takeScreenshotOfWindow` (Android 14+) captures the app without our own overlay, so there is no feedback loop.
+- ML Kit OCR (Latin script) and ML Kit on-device translation. Language models are downloaded when the app is first opened.
+- A tiny dot on the screen edge toggles translation. While it is on, translation follows you as you scroll or flip pages.
 
 ## Install
-Open the **Releases** page, download `Mtarjma.apk`, and install it (allow "Install unknown apps" for your browser).
+Download `Mtarjma.apk` from **Releases**, install it, open the app, wait for the language files, then enable the service in Accessibility settings (if the option is greyed out: App info > menu > Allow restricted settings).
 
-## Use
-1. Open the app, tap **Start**, allow overlay + screen sharing (choose the entire screen).
-2. Tap the floating **M** button over any app. Translations appear over the original text. Tap anywhere to close.
-
-OCR reads Latin-script text (English, French, Spanish...). Arabic source text is not supported by ML Kit OCR.
+OCR cannot read Arabic source text (ML Kit limitation); it translates Latin-script languages into Arabic.

@@ -1,87 +1,93 @@
 package com.mtarjma.app
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.media.projection.MediaProjectionManager
 import android.net.Uri
-import android.os.Build
-import android.provider.Settings
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
-
-    private val projectionLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-            val data = r.data
-            if (r.resultCode == RESULT_OK && data != null) {
-                ContextCompat.startForegroundService(
-                    this,
-                    Intent(this, OverlayService::class.java)
-                        .putExtra(OverlayService.EXTRA_CODE, r.resultCode)
-                        .putExtra(OverlayService.EXTRA_DATA, data)
-                )
-            }
-        }
-
-    private val notifLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { begin() }
+    private val enabled = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Engine.prefetch()
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF6C4DFF))) {
-                Column(
-                    Modifier.fillMaxSize().padding(32.dp),
-                    Arrangement.Center,
-                    Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        stringResource(R.string.app_name), fontSize = 38.sp,
-                        fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text(stringResource(R.string.desc), textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(32.dp))
-                    Button(onClick = { ask() }, Modifier.fillMaxWidth().height(52.dp)) {
-                        Text(stringResource(R.string.start))
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    OutlinedButton(
-                        onClick = { stopService(Intent(this@MainActivity, OverlayService::class.java)) },
-                        Modifier.fillMaxWidth().height(52.dp)
-                    ) { Text(stringResource(R.string.stop)) }
+            MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF6C4DFF))) { Home() }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        enabled.value = serviceOn()
+        Engine.prefetch()
+    }
+
+    private fun serviceOn(): Boolean {
+        val s = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        return s.contains("$packageName/") && s.contains("TranslateService")
+    }
+
+    @Composable
+    private fun Home() {
+        val p by Engine.progress.collectAsState()
+        val on by enabled
+        val ready = p.first == p.second
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("Mترجمه", fontSize = 38.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            Text("ترجمة فورية لأي نص على الشاشة، تظهر مكان النص الأصلي بنفس الشكل والحجم.")
+            Step("١. ملفات اللغة", if (ready) "جاهزة ✓" else "جاري التنزيل ${p.first}/${p.second}") {
+                LinearProgressIndicator(progress = { p.first / p.second.toFloat() }, modifier = Modifier.fillMaxWidth())
+                if (!ready) TextButton(onClick = { Engine.prefetch() }) { Text("إعادة المحاولة") }
+            }
+            Step("٢. تفعيل الخدمة", if (on) "شغّالة ✓" else "غير مفعّلة") {
+                Button(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("افتح إعدادات إمكانية الوصول")
                 }
+                TextButton(onClick = {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                }) { Text("الخيار رمادي؟ اسمح بالإعدادات المقيّدة") }
+            }
+            Text("بعد التفعيل تظهر نقطة صغيرة على حافة الشاشة. اضغطها لتشغيل الترجمة وأعد الضغط لإيقافها. الترجمة تتبعك تلقائياً وأنت تقلّب الصفحات.")
+        }
+    }
+
+    @Composable
+    private fun Step(title: String, status: String, content: @Composable ColumnScope.() -> Unit) {
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(title, fontWeight = FontWeight.Bold)
+                Text(status)
+                content()
             }
         }
-    }
-
-    private fun ask() {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) else begin()
-    }
-
-    private fun begin() {
-        if (!Settings.canDrawOverlays(this)) {
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-            return
-        }
-        val mpm = getSystemService(MediaProjectionManager::class.java)
-        projectionLauncher.launch(mpm.createScreenCaptureIntent())
     }
 }
