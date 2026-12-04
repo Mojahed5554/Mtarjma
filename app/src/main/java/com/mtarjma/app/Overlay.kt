@@ -21,11 +21,11 @@ import kotlin.math.min
 class Patch(val erase: List<Pair<RectF, Int>>, val layout: StaticLayout, val x: Float, val y: Float)
 
 class PatchView(c: Context) : View(c) {
-    private var list: List<Patch> = emptyList()
+    private val list = ArrayList<Patch>()
     private val fill = Paint()
 
-    fun show(p: List<Patch>) { list = p; invalidate() }
-    fun clear() { list = emptyList(); invalidate() }
+    fun add(p: Patch) { list.add(p); invalidate() }
+    fun clear() { list.clear(); invalidate() }
 
     override fun onDraw(canvas: Canvas) {
         for (p in list) for ((r, col) in p.erase) { fill.color = col; canvas.drawRect(r, fill) }
@@ -59,44 +59,66 @@ class DotView(c: Context) : View(c) {
     }
 }
 
-/** A piece of text to translate: its words, the box around it and the original line boxes. */
+/** A piece of text to translate: its words, the box around it and one box per original line. */
 class Seg(val text: String, val box: Rect, val lines: List<Rect>)
 
 object Segments {
     /**
-     * One segment per paragraph. A line that has a wide gap inside it (a sentence next to a formula, for example)
-     * is cut at the gap so each piece is translated, or left alone, on its own.
+     * One segment per paragraph. A line with a very wide gap inside it (a sentence next to a formula, or a table
+     * column) is cut at the gap. The normal stretched spaces of justified text are not cut.
      */
-    fun of(t: Text): List<Seg> {
+    fun of(t: Text, imgW: Int): List<Seg> {
         val out = ArrayList<Seg>()
         for (b in t.textBlocks) {
-            val lines = b.lines.filter { it.boundingBox != null }
-            val box = b.boundingBox
-            if (lines.isEmpty() || box == null) continue
+            val lines = b.lines.map { elements(it, imgW) }.filter { it.isNotEmpty() }
+            if (lines.isEmpty()) continue
             if (lines.any { runs(it).size > 1 }) {
                 for (l in lines) for (r in runs(l)) {
-                    val u = Rect(r[0].boundingBox!!)
-                    r.forEach { u.union(it.boundingBox!!) }
+                    val u = union(r)
                     out.add(Seg(r.joinToString(" ") { it.text }, u, listOf(u)))
                 }
             } else {
-                out.add(Seg(b.text, box, lines.map { it.boundingBox!! }))
+                val boxes = lines.map { union(it) }
+                val all = Rect(boxes[0])
+                boxes.forEach { all.union(it) }
+                out.add(Seg(lines.joinToString("\n") { l -> l.joinToString(" ") { it.text } }, all, boxes))
             }
         }
         return out
     }
 
-    private fun runs(l: Text.Line): List<List<Text.Element>> {
-        val els = l.elements.filter { it.boundingBox != null }.sortedBy { it.boundingBox!!.left }
-        if (els.isEmpty()) return emptyList()
-        val gapMax = l.boundingBox!!.height() * 1.5f
+    private fun elements(l: Text.Line, imgW: Int): List<Text.Element> {
+        var e = l.elements.filter { it.boundingBox != null }.sortedBy { it.boundingBox!!.left }
+        while (e.size > 1 && margin(e[0], imgW)) e = e.drop(1)
+        return e
+    }
+
+    /** A line number in the page margin, or a bullet glyph, is not part of the sentence. */
+    private fun margin(a: Text.Element, imgW: Int): Boolean {
+        val s = a.text
+        if (s.isEmpty()) return false
+        val number = s.length <= 3 && s.all { it.isDigit() } && a.boundingBox!!.left < imgW * 0.045f
+        val c = s[0]
+        val bullet = s.length == 1 && (c == 'o' || c == 'O' || c == '*' || c == '-' ||
+            c.code in 0x2022..0x2023 || c.code in 0x25A0..0x25FF || c.code in 0x2610..0x2612)
+        return number || bullet
+    }
+
+    private fun runs(l: List<Text.Element>): List<List<Text.Element>> {
+        val h = l.maxOf { it.boundingBox!!.height() }
         val res = ArrayList<MutableList<Text.Element>>()
-        res.add(mutableListOf(els[0]))
-        for (i in 1 until els.size) {
-            val gap = els[i].boundingBox!!.left - els[i - 1].boundingBox!!.right
-            if (gap > gapMax) res.add(mutableListOf(els[i])) else res.last().add(els[i])
+        res.add(mutableListOf(l[0]))
+        for (i in 1 until l.size) {
+            val gap = l[i].boundingBox!!.left - l[i - 1].boundingBox!!.right
+            if (gap > h * 3.5f) res.add(mutableListOf(l[i])) else res.last().add(l[i])
         }
         return res
+    }
+
+    private fun union(l: List<Text.Element>): Rect {
+        val u = Rect(l[0].boundingBox!!)
+        for (e in l) u.union(e.boundingBox!!)
+        return u
     }
 }
 
@@ -143,24 +165,38 @@ object Painter {
         return Color.rgb((sr / n).toInt(), (sg / n).toInt(), (sb / n).toInt())
     }
 
+    // The OCR box runs from the highest to the lowest ink, so its height depends on which letters the line contains.
+    // These two functions turn it back into a font size and a baseline, so every line of a slide gets the same size.
+    private fun factor(s: String): Float {
+        val desc = s.any { it in "gjpqy" }
+        val asc = s.any { it.isUpperCase() || it.isDigit() || it in "bdfhklt" }
+        return when { asc && desc -> 0.92f; asc -> 0.70f; desc -> 0.68f; else -> 0.46f }
+    }
+
+    private fun baseline(s: String): Float {
+        val desc = s.any { it in "gjpqy" }
+        val asc = s.any { it.isUpperCase() || it.isDigit() || it in "bdfhklt" }
+        return when { asc && desc -> 0.76f; asc -> 1f; desc -> 0.68f; else -> 1f }
+    }
+
     /**
-     * Builds the patch for one segment. The font size starts at the original line height and only shrinks
-     * if the Arabic text would not fit in the original paragraph box, so it looks like the same document.
+     * Builds the patch for one segment. The Arabic starts at the original font size, lines are as far apart as in
+     * the original, and the size only shrinks if the Arabic needs more lines than the original had.
      */
     fun build(bmp: Bitmap, seg: Seg, text: String, sx: Float, sy: Float, ox: Float, oy: Float): Patch? {
         val box = seg.box
         val lines = seg.lines
         if (lines.isEmpty() || box.width() < 8) return null
+        val n = lines.size
 
         val erase = lines.map { r ->
-            RectF((r.left - 2) * sx + ox, (r.top - 2) * sy + oy, (r.right + 2) * sx + ox, (r.bottom + 2) * sy + oy) to background(bmp, r)
+            RectF((r.left - 3) * sx + ox, (r.top - 2) * sy + oy, (r.right + 3) * sx + ox, (r.bottom + 2) * sy + oy) to background(bmp, r)
         }
         val inkColor = ink(bmp, box, erase[0].second)
-        val lineH = lines.map { it.height() }.sorted()[lines.size / 2] * sy
-        val pitch = if (lines.size > 1) (lines.last().top - lines.first().top).toFloat() / (lines.size - 1) * sy else lineH * 1.3f
+        val tallest = lines.maxOf { it.height() } * sy
+        val fs = (tallest / factor(seg.text)).coerceAtMost(tallest * 1.5f)
+        val pitch = if (n > 1) (lines.last().top - lines.first().top).toFloat() / (n - 1) * sy else fs * 1.25f
         val width = (box.width() * sx).toInt()
-        // original box height plus the leading under the last line, so the Arabic can keep the original size
-        val maxH = box.height() * sy + (pitch - lineH).coerceAtLeast(0f) + lineH * 0.05f
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = inkColor }
 
         fun make(s: Float): StaticLayout {
@@ -168,18 +204,19 @@ object Painter {
             val lh = paint.fontMetrics.let { it.descent - it.ascent }
             return StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
                 .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_RTL)
-                .setLineSpacing((pitch - lh).coerceAtLeast(0f), (pitch / lh).coerceIn(0.85f, 1f))
+                .setLineSpacing(pitch - lh, 1f)
                 .setIncludePad(false)
-                .setJustificationMode(if (lines.size > 1) Layout.JUSTIFICATION_MODE_INTER_WORD else Layout.JUSTIFICATION_MODE_NONE)
+                .setJustificationMode(if (n > 1) Layout.JUSTIFICATION_MODE_INTER_WORD else Layout.JUSTIFICATION_MODE_NONE)
                 .build()
         }
 
-        var size = lineH
+        var size = fs
         var layout = make(size)
-        while (layout.height > maxH && size > lineH * 0.55f) {
+        while (layout.lineCount > n && size > fs * 0.6f) {
             size -= (size * 0.04f).coerceAtLeast(0.5f)
             layout = make(size)
         }
-        return Patch(erase, layout, box.left * sx + ox, box.top * sy + oy - lineH * 0.1f)
+        val y = box.top * sy + oy + lines.first().height() * sy * baseline(seg.text) - layout.getLineBaseline(0)
+        return Patch(erase, layout, box.left * sx + ox, y)
     }
 }

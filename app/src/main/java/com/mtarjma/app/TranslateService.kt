@@ -24,7 +24,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -57,6 +56,7 @@ class TranslateService : AccessibilityService() {
     private var visible = false
     private var shown: ByteArray? = null
     private var warned = false
+    private var gen = 0   // bumped whenever the page changes, so a render that is still running stops drawing stale text
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -106,6 +106,7 @@ class TranslateService : AccessibilityService() {
     }
 
     private fun toggle() {
+        gen++
         if (loop == null) {
             warned = false
             dot.state = 1
@@ -122,6 +123,7 @@ class TranslateService : AccessibilityService() {
     // Scrolling or switching apps: reveal the real page at once; the loop translates again when it settles.
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
         if (e == null || loop == null || e.packageName == packageName) return
+        gen++
         if (visible) { patches.clear(); visible = false }
     }
 
@@ -145,9 +147,11 @@ class TranslateService : AccessibilityService() {
                                 val first = force
                                 dot.state = 2
                                 try {
-                                    val n = render(shot)
-                                    shown = sig; force = false
-                                    if (first && n == 0) toast(R.string.nothing)
+                                    val n = render(shot, ++gen)
+                                    if (n >= 0) {
+                                        shown = sig; force = false
+                                        if (first && n == 0) toast(R.string.nothing)
+                                    }
                                 } finally {
                                     if (loop != null) dot.state = 1
                                 }
@@ -162,7 +166,7 @@ class TranslateService : AccessibilityService() {
                         shot.bmp.recycle()
                     }
                 }
-                delay(450)
+                delay(350)
             }
         }
     }
@@ -195,27 +199,36 @@ class TranslateService : AccessibilityService() {
         })
     }
 
-    private suspend fun render(shot: Shot): Int {
+    /**
+     * Translates every segment in parallel but draws them in reading order, each one as soon as it is ready, so the
+     * top of the page appears first. Returns how many patches were drawn, or -1 if the page changed meanwhile.
+     */
+    private suspend fun render(shot: Shot, g: Int): Int {
         val text = recognizer.process(InputImage.fromBitmap(shot.bmp, 0)).await()
-        val segs = Segments.of(text)
+        val segs = Segments.of(text, shot.bmp.width)
         val hint = Engine.pageLang(segs.joinToString(" ") { it.text })
-        val gate = Semaphore(4)
-        val results = coroutineScope {
-            segs.map { s -> async { s to runCatching { gate.withPermit { Engine.translate(s.text, hint) } } } }.awaitAll()
-        }
-        if (results.isNotEmpty() && results.all { it.second.isFailure }) error("translation unavailable")
+        val gate = Semaphore(if (Engine.online.value) 6 else 3)
         val sx = shot.bounds.width().toFloat() / shot.bmp.width
         val sy = shot.bounds.height().toFloat() / shot.bmp.height
-        val list = withContext(Dispatchers.Default) {
-            results.mapNotNull { (s, r) ->
-                r.getOrNull()?.let {
-                    Painter.build(shot.bmp, s, it, sx, sy, shot.bounds.left.toFloat(), shot.bounds.top.toFloat())
+        var done = 0
+        var failed = 0
+        coroutineScope {
+            val jobs = segs.map { s -> async { runCatching { gate.withPermit { Engine.translate(s.text, hint) } } } }
+            for ((i, j) in jobs.withIndex()) {
+                val r = j.await()
+                if (g != gen) { jobs.forEach { it.cancel() }; done = -1; break }
+                if (r.isFailure) failed++
+                val t = r.getOrNull() ?: continue
+                val p = withContext(Dispatchers.Default) {
+                    Painter.build(shot.bmp, segs[i], t, sx, sy, shot.bounds.left.toFloat(), shot.bounds.top.toFloat())
                 }
+                if (g != gen) { jobs.forEach { it.cancel() }; done = -1; break }
+                if (p != null) { patches.add(p); visible = true; done++ }
             }
         }
-        patches.show(list)
-        visible = true
-        return list.size
+        if (done >= 0 && segs.isNotEmpty() && failed == segs.size) error("translation unavailable")
+        if (done >= 0) visible = true
+        return done
     }
 
     /** Tiny grayscale thumbnail used to tell whether the page changed. */
